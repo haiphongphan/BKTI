@@ -46,7 +46,7 @@ function Answer() {
   if (loading)
     return (
       <div style={{ padding: "50px", alignContent: "center" }}>
-        Đang cập nhật câu hỏi
+        {/* Đang cập nhật câu hỏi */}
       </div>
     );
   if (questions.length === 0)
@@ -70,6 +70,20 @@ function Answer() {
     }
   };
 
+  /**
+   * UUID ổn định trên trình duyệt (localStorage).
+   * Chỉ gửi kèm header `X-Client-ID` để debug/gắn máy — backend KHÔNG dùng
+   * header này làm key rate-limit (client xoay UUID là né được quota).
+   */
+  const getClientId = (): string => {
+    let clientId = localStorage.getItem("quiz_client_id");
+    if (!clientId) {
+      clientId = crypto.randomUUID();
+      localStorage.setItem("quiz_client_id", clientId);
+    }
+    return clientId;
+  };
+
   const handleSubmitQuiz = async () => {
     setSubmitting(true);
     try {
@@ -78,7 +92,12 @@ function Answer() {
       };
 
       // Gọi API POST nộp bài lên Backend
-      const response = await axios.post(`${API_URL}/quiz/submit`, payload);
+      const response = await axios.post(`${API_URL}/quiz/submit`, payload, {
+        headers: {
+          "Content-Type": "application/json",
+          "X-Client-ID": getClientId(),
+        },
+      });
 
       if (response.data) {
         // Lưu kết quả tính cách vào localStorage để trang Result hiển thị
@@ -89,9 +108,27 @@ function Answer() {
           (window as any).navigateToResult();
         }
       }
-    } catch (error) {
-      console.error("Lỗi khi nộp bài:", error);
-      alert("Đã xảy ra lỗi hệ thống khi nộp bài, vui lòng thử lại!");
+    } catch (error: any) {
+    console.error("Lỗi khi nộp bài:", error);
+
+    // 2. Phân loại mã lỗi trả về từ Backend
+    if (error.response) {
+      const status = error.response.status;
+      const data = error.response.data;
+
+      if (status === 429) {
+        alert("Bạn đang thao tác quá nhanh! Vui lòng đợi 30 giây rồi mới bấm nộp lại.");
+      } else if (status === 403) {
+        // Thông báo từ middleware auto-ban (kèm số giây bị cấm)
+        const msg = data?.detail || "Bạn đã bị tạm khóa do spam gửi bài. Vui lòng thử lại sau 10 phút.";
+        alert(`${msg}`);
+      } else {
+        alert(data?.detail || "Đã xảy ra lỗi khi nộp bài, vui lòng kiểm tra lại!");
+      }
+    } else {
+      // Trường hợp mất mạng hoặc không kết nối được tới server
+      alert("Không thể kết nối đến máy chủ. Vui lòng kiểm tra lại kết nối mạng!");
+    }
     } finally {
       setSubmitting(false);
     }
@@ -159,7 +196,9 @@ function Answer() {
   const handleNavClick = (
     target: "home" | "ranking" | "personality" | "faq" | "credit",
   ) => {
-    if (target === "personality") {
+    if (target === "home") {
+      (window as any).navigateToHome?.();
+    } else if (target === "personality") {
       setPersPopup(true);
     } else if (target === "faq") {
       setFaq(true);
@@ -200,7 +239,7 @@ function Answer() {
       <div className="quiz-intro-section">
         <div className="quiz-intro-header">
           <img
-            src="/image/bkti_logo.webp"
+            src="/image/bkti_logo.webp?v=2"
             alt="BKTI Logo"
             className="quiz-intro-logo"
           />
@@ -217,12 +256,12 @@ function Answer() {
           {/* Bước 1 */}
           <TiltCard className="quiz-step-card step-card-blue">
             <div className="step-image-wrap">
-              <img src="/image/step1.webp" alt="Step 1" className="step-image" />
+              <img src="/image/step1.webp?v=2" alt="Step 1" className="step-image" />
             </div>
             <span className="step-badge">BƯỚC 1</span>
             <h3 className="step-title">
               {/* EDITABLE_TEXT: Tiêu đề bước 1 */}
-              Làm bài kiểm tra
+              Kéo xuống làm bài kiểm tra
             </h3>
             <p className="step-desc">
               {/* EDITABLE_TEXT: Mô tả bước 1 */}
@@ -233,7 +272,7 @@ function Answer() {
           {/* Bước 2 */}
           <TiltCard className="quiz-step-card step-card-green">
             <div className="step-image-wrap">
-              <img src="/image/step2.webp" alt="Step 2" className="step-image" />
+              <img src="/image/step2.webp?v=2" alt="Step 2" className="step-image" />
             </div>
             <span className="step-badge">BƯỚC 2</span>
             <h3 className="step-title">
@@ -249,12 +288,12 @@ function Answer() {
           {/* Bước 3 */}
           <TiltCard className="quiz-step-card step-card-purple">
             <div className="step-image-wrap">
-              <img src="/image/step3.webp" alt="Step 3" className="step-image" />
+              <img src="/image/step3.webp?v=2" alt="Step 3" className="step-image" />
             </div>
             <span className="step-badge">BƯỚC 3</span>
             <h3 className="step-title">
               {/* EDITABLE_TEXT: Tiêu đề bước 3 */}
-              Bức phá tiềm năng của bạn
+              Bứt phá tiềm năng của bạn
             </h3>
             <p className="step-desc">
               {/* EDITABLE_TEXT: Mô tả bước 3 */}
