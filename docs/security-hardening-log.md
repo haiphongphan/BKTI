@@ -19,7 +19,9 @@ Tài liệu này kể lại **vì sao** code ở trạng thái hiện tại, kh�
 - Rate limit cũ **né được bằng cách đổi header** (`X-Forwarded-For`, `X-Client-ID`). Đã vá bằng cách chỉ tin phần IP do proxy của mình ghi (`TRUSTED_PROXY_HOPS`).
 - Phát hiện thêm khi chạy thử thật: **uvicorn tự ghi đè IP** bằng header giả. Đã tắt bằng `--no-proxy-headers`.
 - API nhận bài nộp bậy (thiếu câu, đáp án lạ) và lỗi 500 ở vài chỗ. Đã thêm validation, đã tách phần chấm điểm để test.
-- Từ 0 test lên **40 test**, chạy trong CI. Có thử trên Postgres thật và qua nginx thật.
+- Từ 0 test lên **47 test**, chạy trong CI. Có thử trên Postgres thật và qua nginx thật.
+- Production **từ chối khởi động** nếu quên đặt `TRUSTED_PROXY_HOPS` (chốt chặn trong `config.py`).
+- Đã load test bằng k6: chịu 100 người mới/giây với p95 16 ms và 0 lỗi, hỏng ở mức cao hơn nhiều so với nhu cầu thật (mục 7).
 - Cloudflare **không dùng** (quyết định của bạn, để tiết kiệm thời gian setup). Cái giá phải trả nằm ở mục 2.4.
 
 ---
@@ -75,7 +77,7 @@ Giá trị `TRUSTED_PROXY_HOPS` theo môi trường:
 1. **Phải đặt đúng số hop.** Đây là rủi ro lớn nhất.
    - Đặt *thấp hơn* thực tế (ví dụ để 0 trên Render): mọi người dùng thấy cùng IP của proxy, nên 5 lần nộp/phút của **cả hệ thống** là hết, rồi cả trang bị ban 10 phút.
    - Đặt *cao hơn* thực tế: lại bị giả mạo IP.
-   - **Lỗ hổng an toàn đã biết:** phương án D có chốt chặn (production không có `ORIGIN_SECRET` thì app từ chối khởi động). Phương án hiện tại **không có chốt tương đương**, nên quên đặt biến trên Render vẫn khởi động bình thường rồi mới lỗi lúc chạy. Xem mục 6.
+   - **Chốt chặn:** phương án D từng bắt buộc `ORIGIN_SECRET` ở production. Phương án hiện tại có chốt tương đương: `ENVIRONMENT=production` mà không đặt tường minh `TRUSTED_PROXY_HOPS` thì app **không khởi động** và in thông báo rõ ràng (`backend/app/config.py`, có test). Hệ quả khi deploy: người phụ trách Render phải đặt biến này trước, nếu không bản mới sẽ không chạy. Giá trị đặt sai (thay vì quên) thì chốt này không bắt được.
 2. **Mất lớp chống DDoS.** Docstring `ban.py` đã ghi: "Đây là lớp phụ; DDoS thật cần Cloudflare trước origin". Cách hiện tại chỉ chống spam ở tầng ứng dụng, một nguồn tấn công thật vẫn đánh thẳng vào origin trên Render.
 3. **Ban mất khi restart.** Render free ngủ sau 15 phút không có request, workflow `keep-alive.yml` ping mỗi 5 phút để tránh. Mỗi lần restart là mọi ban và đếm vi phạm về 0.
 4. **Không scale ngang.** Một worker, một instance. Chấp nhận được vì xử lý là async và nặng về I/O, nhưng đó là trần hiện tại.
@@ -94,7 +96,8 @@ Giá trị `TRUSTED_PROXY_HOPS` theo môi trường:
 - **Thử phá có chủ đích** (mutation): cố tình đổi code sang "lấy phần tử đầu" thì 3 test fail đúng như mong đợi; sau đó khôi phục.
 - **Chạy thật bằng uvicorn trên Postgres local:** 5 request đầu `201`, sau đó `429`, rồi `403` (còn 599 giây) với header giả xoay mỗi lần.
 - **Chạy qua nginx thật trong Docker Compose:** 8 request với header giả, 5 qua và 3 bị `429`, log backend chỉ thấy một IP duy nhất (cổng Docker `172.18.0.1`).
-- **Chưa thử:** Render thật, nhiều hơn một lớp proxy, tải cao (load test chưa làm).
+- **Load test k6:** xem mục 7.
+- **Chưa thử:** Render thật, nhiều hơn một lớp proxy.
 
 ---
 
@@ -132,22 +135,53 @@ Quy tắc chấm hiện tại: đáp án có id lẻ thuộc phía A, id chẵn 
 - Tôi từng vô tình ghi đè mất một file chưa commit (`limiter.py`) khi hoàn tác một phép thử. Đã viết lại đúng nội dung và kiểm tra bằng test. Từ đó các phép thử làm trên bản sao.
 - Test pytest ban đầu **không bắt được** lỗi uvicorn ghi đè IP, vì test không đi qua uvicorn. Chỉ chạy thật mới thấy. Bài học: với phần mạng, test đơn vị chưa đủ.
 - Cột `trait_code` ban đầu tôi định dùng để chấm điểm. Đọc dữ liệu thấy lệch nên đã dừng, xem mục 4.
+- Tôi từng báo kết quả k6 đã lưu ở `loadtest/results/run1.json` mà không kiểm tra. File không tồn tại vì k6 trong container không có quyền ghi vào thư mục của host (`permission denied`). Cách sửa là thêm `--user "$(id -u):$(id -g)"` khi chạy.
+- Tôi gợi ý đẩy load test tới 1500 người mới/giây mà không hỏi trước quy mô thật của ứng dụng. Với khoảng 10 lượt làm bài mỗi ngày, các mức đó mất thời gian mà không có ích. Bài học: hỏi tải dự kiến trước khi thiết kế phép đo.
 
 ---
 
 ## 6. Việc còn mở
 
-1. **Thêm chốt chặn khi chạy production:** bắt `TRUSTED_PROXY_HOPS` phải được đặt tường minh khi `ENVIRONMENT=production`, như phương án D từng làm với `ORIGIN_SECRET`. Tránh lỗi khóa cả trang vì quên cấu hình (mục 2.4, điểm 1).
+1. ~~Thêm chốt chặn khi chạy production~~ **Đã xong** (mục 2.4, điểm 1). Còn lại: báo người phụ trách Render đặt `ENVIRONMENT=production` cùng `TRUSTED_PROXY_HOPS` trước khi deploy bản này.
 2. Xác minh số hop trên Render bằng cách ở mục 2.5, rồi nhờ bạn trong nhóm đặt biến môi trường và kiểm tra lệnh start có `--no-proxy-headers`.
 3. Theo dõi tỉ lệ 429 và 403 sau khi deploy để biết rủi ro IP dùng chung có thật không (mục 2.4, điểm 5).
 4. Ghim phiên bản `requirements.txt`, Dockerfile chạy bằng user thường.
-5. Metrics (Prometheus, Grafana) và load test (k6) để có số liệu RPS và p95.
+5. Load test k6 **đã xong** (mục 7). Metrics (Prometheus, Grafana) hạ ưu tiên: với tải thật cỡ chục lượt mỗi ngày, log hiện có là đủ.
 6. Xác nhận lại dữ liệu `answer.csv` (mục 4).
 7. **Cảnh báo vận hành:** `python -m app.seed_data` **xóa toàn bộ các bảng rồi nạp lại** (hàm `clear_all_tables`). Chạy nhầm trên môi trường thật sẽ mất toàn bộ bảng xếp hạng.
 
 ---
 
-## 7. Cách chạy lại các kiểm tra
+## 7. Load test: đo gì và đọc thế nào
+
+Kịch bản: `loadtest/quiz.js` (k6). Mỗi "sinh viên" có IP riêng, gọi `GET /questions`, `POST /quiz/submit`, 30% gọi thêm `GET /quiz/ranking`. Song song có một "kẻ tấn công" dùng một IP duy nhất, xoay `X-Forwarded-For` và `X-Client-ID`. Chạy trên cùng một máy dev (WSL2, Docker Compose, 1 worker, Postgres 16), k6 chạy chung máy nên số liệu là mức tối thiểu của máy này, không phải của Render.
+
+**`PEAK_RATE` là số người MỚI bắt đầu mỗi giây, không phải số người làm đồng thời.** Một người thật làm bài khoảng vài phút (giả định 4 phút), nên số người đồng thời xấp xỉ tốc độ đến nhân thời gian làm bài.
+
+| `PEAK_RATE` | p95 của sinh viên | Lỗi | Ngưỡng | Ghi chú |
+|---|---|---|---|---|
+| 5 | 20,7 ms | 0% | ✓ | Lần chạy thử kịch bản |
+| 100 | 16,1 ms | 0% (0/20385) | ✓ | 8824 lượt hoàn tất, k6 cần tối đa 7 VU |
+| 300 | 13,55 s | 25,5% | ✗ | Hỏng |
+| 600 | 14,26 s | 29,7% | ✗ | k6 đã bỏ phần lớn lượt (`dropped_iterations`), không còn là mức 600 thật |
+| 1000 | 14,92 s | 33,1% | ✗ | Như trên |
+| 1500 | 14,03 s | 34,6% | ✗ | Như trên |
+
+**Điểm bắt đầu hỏng** ước lượng khoảng 120 đến 140 người mới/giây, đọc từ lúc số VU của k6 bắt đầu tăng ở lần chạy 300. Đây là ước lượng, chưa đo chính xác.
+
+**Nguyên nhân (từ log backend, chỉ phủ lần chạy cuối):** `QueuePool limit of size 10 overflow 5 reached, connection timed out, timeout 10.00`. Pool kết nối DB cạn nên request lỗi 500 sau 10 giây chờ, khớp với p95 khoảng 14 giây. Lỗi nằm ở `/quiz/submit` và `/quiz/ranking`, trong lúc CPU của backend rảnh. Mới giải thích được khoảng một nửa số request lỗi, phần còn lại chưa rõ nguyên nhân. Giả thuyết chưa kiểm chứng: cache ranking hết hạn thì nhiều request cùng chạy truy vấn nhóm số liệu một lúc.
+
+**Kẻ tấn công:** ở mọi mức, chỉ 0 đến 5 request lọt qua trong khoảng 1200, phần còn lại bị 429 hoặc 403. Rate limit và ban hoạt động đúng cả khi server đang quá tải.
+
+**Cách diễn giải cho quy mô thật.** Theo thông tin một người bạn trong nhóm cung cấp (chưa tự kiểm chứng), từ tháng 9 đến giữa tháng 12 có hơn 1000 lượt làm bài, tức trung bình khoảng 10 lượt mỗi ngày. Hệ thống chịu được 100 người mới mỗi giây, dư hàng nghìn lần so với đỉnh hợp lý. Vì vậy **không tối ưu pool DB** (không có lợi ích thực tế). Nếu sau này tải tăng, hướng xử lý theo thứ tự: tăng `pool_size`, giảm `pool_timeout` để lỗi nhanh (503) thay vì treo 10 giây, chặn việc nhiều request cùng chạy truy vấn ranking khi cache hết hạn.
+
+**Điều chưa đo:** nhiều người cùng một IP (phòng máy, Wi-Fi trường) bị giới hạn 5 lần mỗi phút. Với tải cỡ chục lượt mỗi ngày, rủi ro này chỉ đáng lo khi có thông báo làm cả lớp bấm cùng lúc.
+
+Cách chạy lại: `loadtest/README.md`.
+
+---
+
+## 8. Cách chạy lại các kiểm tra
 
 ```bash
 # Test tự động
