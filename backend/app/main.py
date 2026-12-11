@@ -1,4 +1,3 @@
-import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,14 +7,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.database import get_db, async_engine
 from app.models import SQLModel
 from app.routers import quiz, questions
-from app.limiter import limiter, get_identifier
+from app.config import settings
+from app.ban import ban_store, BAN_DURATION
+from app.limiter import limiter, resolve_client_ip
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 import logging
 from fastapi.responses import JSONResponse
-import time
-from collections import defaultdict
 
 
 @asynccontextmanager
@@ -27,7 +26,7 @@ async def lifespan(app: FastAPI):
 
 # Khởi tạo backend
 
-IS_PRODUCTION = os.getenv("ENVIRONMENT") == "production"
+IS_PRODUCTION = settings.ENVIRONMENT == "production"
 app = FastAPI(title="BKTI API", lifespan=lifespan,
     docs_url=None if IS_PRODUCTION else "/docs",
     redoc_url=None if IS_PRODUCTION else "/redoc",
@@ -39,7 +38,8 @@ origins = [
     "http://localhost:5173",
     "https://bkti-flax.vercel.app",
     "https://bkti.id.vn",
-    "https://bkti-test-deploy.vercel.app"
+    "https://bkti-test-deploy.vercel.app",
+    "https://bkti-test.vercel.app"
 ]
 
 app.add_middleware(
@@ -59,14 +59,8 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 # Ghi log ra màn hình console của Render để bạn đọc debug
 logger = logging.getLogger("uvicorn.error")
 
-# Cấu hình Auto Ban
-BAN_DURATION = 600       # Thời gian cấm: 10 phút (600 giây)
-MAX_VIOLATIONS = 5       # Số lần 429 tối đa trước khi bị cấm
-VIOLATION_WINDOW = 60    # Chỉ tính các lần 429 diễn ra trong vòng 60 giây
-
-# Lưu lịch sử vi phạm: { ip: [timestamp_1, timestamp_2, ...] }
-IP_VIOLATION_TIMESTAMPS = defaultdict(list)
-TEMP_BANNED_IPS = {}
+# Đường dẫn health check cho phép gọi thẳng origin (Render/uptime check không đi qua Cloudflare)
+HEALTH_PATH = "/api/health"
 
 
 @app.middleware("http")
@@ -79,45 +73,31 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 @app.middleware("http")
-async def auto_ban_and_log_middleware(request: Request, call_next):
-    client_id = get_identifier(request)
-    now = time.time()
+async def origin_guard_and_ban_middleware(request: Request, call_next):
+    client_ip = resolve_client_ip(request)
 
-    # 3.1. Kiểm tra nếu client đang bị tạm cấm
-    if client_id in TEMP_BANNED_IPS:
-        ban_until = TEMP_BANNED_IPS[client_id]
-        if now < ban_until:
-            remaining = int(ban_until - now)
-            return JSONResponse(
-                status_code=403,
-                content={
-                    "detail": f"Thiết bị của bạn đã bị tạm khóa do thao tác quá nhanh. Vui lòng thử lại sau {remaining} giây."
-                }
-            )
-        else:
-            del TEMP_BANNED_IPS[client_id]
-            IP_VIOLATION_TIMESTAMPS.pop(client_id, None)
+    # Không có con dấu Cloudflare: request gọi thẳng vào origin, không biết IP thật của ai.
+    if client_ip is None:
+        if request.url.path == HEALTH_PATH:
+            return await call_next(request)
+        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
 
-    # 3.2. Thực thi request
+    remaining = ban_store.remaining_ban_seconds(client_ip)
+    if remaining is not None:
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": f"Thiết bị của bạn đã bị tạm khóa do thao tác quá nhanh. Vui lòng thử lại sau {remaining} giây."
+            },
+        )
+
     response = await call_next(request)
 
-    # 3.3. Ghi log nếu là POST hoặc bị dính 429
     if request.method == "POST" or response.status_code == 429:
-        logger.info(f"🌐 [CLIENT]: {client_id} | {request.method} {request.url.path} | Status: {response.status_code}")
+        logger.info(f"🌐 [CLIENT]: {client_ip} | {request.method} {request.url.path} | Status: {response.status_code}")
 
-    # 3.4. Xử lý vi phạm rate limit
-    if response.status_code == 429:
-        valid_timestamps = [
-            t for t in IP_VIOLATION_TIMESTAMPS[client_id] 
-            if now - t < VIOLATION_WINDOW
-        ]
-        valid_timestamps.append(now)
-        IP_VIOLATION_TIMESTAMPS[client_id] = valid_timestamps
-
-        if len(valid_timestamps) >= MAX_VIOLATIONS:
-            TEMP_BANNED_IPS[client_id] = now + BAN_DURATION
-            IP_VIOLATION_TIMESTAMPS.pop(client_id, None)
-            logger.warning(f"🚫 [BANNED]: {client_id} bị khóa trong {BAN_DURATION} giây.")
+    if response.status_code == 429 and ban_store.record_violation(client_ip):
+        logger.warning(f"🚫 [BANNED]: {client_ip} bị khóa trong {BAN_DURATION} giây.")
 
     return response
 

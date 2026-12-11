@@ -1,12 +1,13 @@
-"""Cấm tạm IP sau khi spam 429 (in-memory, per worker).
+"""Cấm tạm IP sau khi spam 429 (in-memory).
 
-Lỗ hổng đã vá:
-- Ban theo IP từ ``get_client_ip`` (socket), không theo header giả mạo.
+- Khóa ban là IP đã xác thực bởi ``limiter.resolve_client_ip`` (con dấu Cloudflare),
+  không bao giờ là giá trị từ header do client tự khai.
 - Cửa sổ vi phạm có hạn (60s) rồi mới cộng dồn; đủ 5 lần 429 thì khóa 10 phút
   để SlowAPI không bị đập liên tục sau khi hết quota.
 
-Giới hạn: store nằm trên RAM từng Uvicorn worker, mất khi Render sleep/restart.
-Đây là lớp phụ; DDoS thật cần Cloudflare trước origin.
+Giới hạn: store nằm trên RAM của tiến trình, nên backend phải chạy 1 worker
+(xem Dockerfile); mất khi Render sleep/restart. Đây là lớp phụ; DDoS thật cần
+Cloudflare trước origin.
 """
 
 from __future__ import annotations
@@ -38,8 +39,11 @@ class BanStore:
         self._violations.pop(ip, None)
         return None
 
-    def record_violation(self, ip: str) -> None:
-        """Ghi một lần HTTP 429. Đủ ``MAX_VIOLATIONS`` trong cửa sổ thì ban."""
+    def record_violation(self, ip: str) -> bool:
+        """Ghi một lần HTTP 429. Đủ ``MAX_VIOLATIONS`` trong cửa sổ thì ban.
+
+        Trả về ``True`` nếu lần ghi này vừa kích hoạt ban.
+        """
         now = time.time()
         valid = [stamp for stamp in self._violations[ip] if now - stamp < VIOLATION_WINDOW]
         valid.append(now)
@@ -47,6 +51,8 @@ class BanStore:
         if len(valid) >= MAX_VIOLATIONS:
             self._bans[ip] = now + BAN_DURATION
             self._violations.pop(ip, None)
+            return True
+        return False
 
 
 ban_store = BanStore()
