@@ -1,11 +1,16 @@
 """IP client không thể bị giả mạo bằng header do client tự gửi."""
+import random
+
 import pytest
 from starlette.requests import Request
 
 from app.limiter import resolve_client_ip
+from tests.test_scoring import pick
 
 SOCKET_IP = "203.0.113.9"
-VALID_BODY = {"answers": {str(i): "1" for i in range(1, 22)}}
+VALID_BODY = {
+    "answers": {str(q): str(a) for q, a in pick(random.Random(3), "odd").items()}
+}
 
 
 def _ip(headers):

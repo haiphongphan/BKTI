@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlmodel import text
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 # Import async_engine và get_db từ database đã nâng cấp async
@@ -110,7 +111,13 @@ async def health():
     return {"status": "ok"}
 
 
-@app.get("/test-db")
-async def test_db(db: AsyncSession = Depends(get_db)):
-    return {"status": "Kết nối PostgreSQL bằng Async SQLModel thành công!"}
+@app.get("/api/health/db")
+async def health_db(db: AsyncSession = Depends(get_db)):
+    # Chạy một câu lệnh thật; DB hỏng thì trả 503 thay vì báo "thành công" giả.
+    try:
+        await db.exec(text("SELECT 1"))
+    except Exception:
+        logger.exception("Health check DB thất bại")
+        return JSONResponse(status_code=503, content={"status": "db_unavailable"})
+    return {"status": "ok"}
 
