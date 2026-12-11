@@ -81,7 +81,9 @@ Từ thư mục `backend` (đã activate venv):
 
 ### Khởi tạo
 
-`uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 5`
+`uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --no-proxy-headers`
+
+> Ban/rate limit lưu trong RAM nên chỉ chạy **1 worker**. `--no-proxy-headers` là bắt buộc: uvicorn mặc định tự ghi đè IP bằng `X-Forwarded-For` từ `127.0.0.1`, làm hỏng việc xác định IP. IP do `TRUSTED_PROXY_HOPS` quyết định (0 = local, 1 = sau nginx/Render). Đặt sai thì mọi người dùng chung một IP hoặc bị giả mạo IP, xem `backend/app/limiter.py`.
 
 ## Chạy frontend (local)
 
