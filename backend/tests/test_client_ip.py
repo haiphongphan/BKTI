@@ -1,66 +1,91 @@
-"""Kiểm tra IP client không thể bị giả mạo bằng header do client tự gửi."""
-from app.limiter import resolve_client_ip
-from tests.conftest import SECRET
+"""IP client không thể bị giả mạo bằng header do client tự gửi."""
+import pytest
+from starlette.requests import Request
 
+from app.limiter import resolve_client_ip
+
+SOCKET_IP = "203.0.113.9"
 VALID_BODY = {"answers": {str(i): "1" for i in range(1, 22)}}
 
 
-def _ip(client, headers):
-    from starlette.requests import Request
-
+def _ip(headers):
     scope = {
         "type": "http",
         "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
-        "client": ("203.0.113.9", 1),
+        "client": (SOCKET_IP, 1),
     }
     return resolve_client_ip(Request(scope))
 
 
-def test_without_secret_uses_socket_and_ignores_xff(client):
-    # dev/local: không có ORIGIN_SECRET
-    assert _ip(client, {"X-Forwarded-For": "6.6.6.6"}) == "203.0.113.9"
+def test_no_proxy_uses_socket_and_ignores_xff(hops):
+    hops(0)
+    assert _ip({"X-Forwarded-For": "6.6.6.6"}) == SOCKET_IP
 
 
-def test_with_secret_rejects_missing_or_wrong_seal(client, secret):
-    assert _ip(client, {"CF-Connecting-IP": "6.6.6.6"}) is None
-    assert _ip(client, {"X-Origin-Secret": "wrong", "CF-Connecting-IP": "6.6.6.6"}) is None
+def test_one_proxy_takes_rightmost_and_ignores_forged_left(hops):
+    hops(1)
+    # client tự thêm "6.6.6.6", proxy của mình nối IP thật vào cuối
+    assert _ip({"X-Forwarded-For": "6.6.6.6, 198.51.100.7"}) == "198.51.100.7"
 
 
-def test_with_secret_trusts_cf_header_and_ignores_xff(client, secret):
-    headers = {
-        "X-Origin-Secret": SECRET,
-        "CF-Connecting-IP": "198.51.100.7",
-        "X-Forwarded-For": "6.6.6.6",
-        "X-Client-ID": "random",
-    }
-    assert _ip(client, headers) == "198.51.100.7"
+def test_two_proxies_takes_second_from_right(hops):
+    hops(2)
+    assert _ip({"X-Forwarded-For": "6.6.6.6, 198.51.100.7, 10.0.0.1"}) == "198.51.100.7"
 
 
-def test_direct_origin_request_is_forbidden_except_health(client, secret):
-    assert client.get("/questions").status_code == 403
-    assert client.get("/api/health").status_code == 200
+@pytest.mark.parametrize("xff", ["", "   ,  ", "not-an-ip"])
+def test_missing_or_garbage_header_falls_back_to_socket(hops, xff):
+    hops(1)
+    headers = {"X-Forwarded-For": xff} if xff else {}
+    assert _ip(headers) == SOCKET_IP
 
 
-def test_rotating_spoofed_headers_does_not_bypass_rate_limit(client):
-    """Không có secret (socket IP): đổi XFF/X-Client-ID mỗi lần vẫn bị đếm chung."""
-    codes = []
-    for i in range(7):
-        r = client.post(
+def test_too_few_entries_falls_back_to_socket(hops):
+    hops(2)
+    assert _ip({"X-Forwarded-For": "198.51.100.7"}) == SOCKET_IP
+
+
+def test_x_client_id_never_changes_identity(hops):
+    hops(1)
+    a = _ip({"X-Forwarded-For": "198.51.100.7", "X-Client-ID": "a"})
+    b = _ip({"X-Forwarded-For": "198.51.100.7", "X-Client-ID": "b"})
+    assert a == b == "198.51.100.7"
+
+
+def test_rotating_headers_does_not_bypass_rate_limit_without_proxy(client, hops):
+    hops(0)
+    codes = [
+        client.post(
             "/quiz/submit",
             json=VALID_BODY,
             headers={"X-Forwarded-For": f"10.0.0.{i}", "X-Client-ID": f"c{i}"},
-        )
-        codes.append(r.status_code)
+        ).status_code
+        for i in range(7)
+    ]
     assert codes[:5] == [201] * 5
-    assert 429 in codes[5:] or 403 in codes[5:]
+    assert set(codes[5:]) <= {429, 403} and codes[5] == 429
 
 
-def test_one_ip_banned_other_ip_unaffected(client, secret):
-    def hit(ip):
-        return client.post(
+def test_rotating_forged_left_entries_does_not_bypass_rate_limit_behind_proxy(client, hops):
+    hops(1)
+    codes = [
+        client.post(
             "/quiz/submit",
             json=VALID_BODY,
-            headers={"X-Origin-Secret": SECRET, "CF-Connecting-IP": ip},
+            headers={"X-Forwarded-For": f"10.0.0.{i}, 198.51.100.7"},
+        ).status_code
+        for i in range(7)
+    ]
+    assert codes[:5] == [201] * 5
+    assert codes[5] == 429
+
+
+def test_one_ip_banned_other_ip_unaffected(client, hops):
+    hops(1)
+
+    def hit(ip):
+        return client.post(
+            "/quiz/submit", json=VALID_BODY, headers={"X-Forwarded-For": ip}
         ).status_code
 
     results = [hit("198.51.100.1") for _ in range(12)]

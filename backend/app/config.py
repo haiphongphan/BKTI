@@ -1,7 +1,7 @@
 # pyrefly: ignore [missing-import]
 from pathlib import Path
 # pyrefly: ignore [missing-import]
-from pydantic import model_validator
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # BASE_DIR = Path(__file__).resolve().parent
@@ -11,17 +11,12 @@ ENV_FILE_PATH = BASE_DIR / ".env"
 class Settings(BaseSettings):
     DATABASE_URL: str
     ENVIRONMENT: str = "development"
-    # Chuỗi bí mật mà Cloudflare gắn vào header X-Origin-Secret của mọi request tới origin.
-    # Có giá trị -> chỉ tin CF-Connecting-IP khi con dấu khớp, request thiếu con dấu bị từ chối.
-    ORIGIN_SECRET: str | None = None
-
-    @model_validator(mode="after")
-    def _require_origin_secret_in_production(self):
-        # Không có con dấu thì phía sau proxy mọi người dùng chung 1 IP -> rate limit/ban
-        # sẽ khóa cả hệ thống. Thà không khởi động còn hơn chạy sai.
-        if self.ENVIRONMENT == "production" and not self.ORIGIN_SECRET:
-            raise ValueError("ORIGIN_SECRET là bắt buộc khi ENVIRONMENT=production")
-        return self
+    # Số proxy tin cậy đứng giữa internet và app (nginx, Render...). Mỗi proxy nối IP mà nó
+    # thấy vào CUỐI X-Forwarded-For, nên IP thật là phần tử thứ N tính từ bên phải.
+    #   0 = không có proxy (dev/local): dùng IP của socket, bỏ qua X-Forwarded-For.
+    #   1 = một proxy (docker compose + nginx), v.v.
+    # Đặt thấp hơn thực tế -> mọi người dùng chung IP của proxy; cao hơn -> bị giả mạo IP.
+    TRUSTED_PROXY_HOPS: int = Field(default=0, ge=0, le=5)
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE_PATH if ENV_FILE_PATH.exists() else None,

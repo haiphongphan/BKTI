@@ -59,9 +59,6 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 # Ghi log ra màn hình console của Render để bạn đọc debug
 logger = logging.getLogger("uvicorn.error")
 
-# Đường dẫn health check cho phép gọi thẳng origin (Render/uptime check không đi qua Cloudflare)
-HEALTH_PATH = "/api/health"
-
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
@@ -73,14 +70,8 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 @app.middleware("http")
-async def origin_guard_and_ban_middleware(request: Request, call_next):
+async def ban_and_log_middleware(request: Request, call_next):
     client_ip = resolve_client_ip(request)
-
-    # Không có con dấu Cloudflare: request gọi thẳng vào origin, không biết IP thật của ai.
-    if client_ip is None:
-        if request.url.path == HEALTH_PATH:
-            return await call_next(request)
-        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
 
     remaining = ban_store.remaining_ban_seconds(client_ip)
     if remaining is not None:

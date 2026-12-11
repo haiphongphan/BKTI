@@ -18,8 +18,6 @@ from app.limiter import limiter  # noqa: E402
 from app.main import app  # noqa: E402
 from app.routers import quiz  # noqa: E402
 
-SECRET = "test-origin-secret"
-
 
 class FakeResult:
     def first(self):
@@ -56,9 +54,13 @@ def clean_state():
 
 
 @pytest.fixture
-def secret(monkeypatch):
-    monkeypatch.setattr(settings, "ORIGIN_SECRET", SECRET)
-    return SECRET
+def hops(monkeypatch):
+    """Đặt số proxy tin cậy: hops(1) giả lập chạy sau nginx/Render."""
+
+    def _set(n: int):
+        monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", n)
+
+    return _set
 
 
 @pytest.fixture
