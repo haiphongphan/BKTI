@@ -1,5 +1,7 @@
 # BKTI
 
+> English version: [README.en.md](README.en.md)
+
 Trắc nghiệm tính cách dành cho sinh viên khoa: 21 câu hỏi chia thành 3 chiều (giao tiếp, chuyên môn, thói quen),
 kết quả là một trong các "tính cách" kèm biểu đồ và bảng xếp hạng.
 
@@ -21,7 +23,7 @@ Trình duyệt ──▶ nginx :8080 ──/api──▶ FastAPI :8000 (1 worker
   [`docs/security-hardening-log.md`](docs/security-hardening-log.md).
 - **Bài nộp được kiểm tra chặt:** đủ 21 câu, đáp án phải thuộc đúng câu hỏi, id phải là số; sai thì trả 422.
   Phần chấm điểm là hàm thuần (`backend/app/scoring.py`) có test đối chiếu với thuật toán cũ.
-- **47 test** (`backend/tests/`) chạy trong CI cùng lint, build, `pip-audit`, `npm audit` và Trivy.
+- **47 test** (`backend/tests/`) chạy trong CI cùng lint, build, `pip-audit`, `npm audit` và Trivy. Phiên bản thư viện được ghim, container chạy bằng user thường.
 - **Load test k6** (`loadtest/`): chịu 100 người mới/giây với p95 16 ms và 0 lỗi trên máy dev
   (1 worker, k6 chạy chung máy). Chi tiết và giới hạn của phép đo: mục 7 của file log.
 

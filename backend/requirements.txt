@@ -1,10 +1,12 @@
-fastapi
-uvicorn
-sqlmodel
-psycopg2-binary
-pydantic
-python-dotenv
-pydantic-settings
-asyncpg 
-sqlalchemy[asyncio]
-slowapi
+# Ghim đúng phiên bản đã chạy và test (Python 3.12). SQLAlchemy 2.1 từng làm hỏng seed vì
+# đổi driver mặc định, nên đừng bỏ ghim. Nâng cấp: đổi số, chạy lại `python -m pytest`.
+fastapi==0.167.0
+uvicorn==0.56.0
+sqlmodel==0.0.50
+psycopg2-binary==2.9.13
+pydantic==2.14.4
+python-dotenv==1.2.4
+pydantic-settings==2.16.4
+asyncpg==0.32.0
+sqlalchemy[asyncio]==2.1.10
+slowapi==0.1.10
