@@ -17,7 +17,7 @@ trap clean INT TERM EXIT
     export PYTHONIOENCODING=utf-8
     source .venv/bin/activate
     pip install -r requirements.txt
-    uvicorn app.main:app --reload
+    uvicorn app.main:app --reload --no-proxy-headers
 ) & BACKEND_PID=$!
 
 (

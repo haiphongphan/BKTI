@@ -1,20 +1,40 @@
+import ipaddress
+
 from slowapi import Limiter
 from starlette.requests import Request
 
-def get_identifier(request: Request) -> str:
-    """
-    Tạo khóa định danh duy nhất cho từng thiết bị:
-    - Nếu Frontend gửi header 'X-Client-ID' -> ghép 'IP:client_id'
-    - Nếu không có -> fallback về IP gốc
-    """
-    forwarded = request.headers.get("X-Forwarded-For")
-    ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "127.0.0.1")
-    
-    client_id = request.headers.get("X-Client-ID")
-    if client_id:
-        return f"{ip}:{client_id}"
-    
-    return ip
+from app.config import settings
 
-# Khởi tạo limiter dùng hàm định danh mới
+
+def _valid_ip(value: str) -> str | None:
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
+def resolve_client_ip(request: Request) -> str:
+    """IP của người dùng, không thể giả mạo bằng header do client tự gửi.
+
+    Quy tắc: chỉ tin phần của ``X-Forwarded-For`` do proxy của mình ghi, tức là
+    ``TRUSTED_PROXY_HOPS`` phần tử cuối. Mọi thứ client nhét vào bên trái đều bị bỏ qua.
+    Không đủ phần tử hoặc giá trị không phải IP -> dùng IP của socket.
+
+    Cố tình KHÔNG đọc X-Client-ID: header này do client tự khai.
+    """
+    socket_ip = request.client.host if request.client else "127.0.0.1"
+    hops = settings.TRUSTED_PROXY_HOPS
+    if hops == 0:
+        return socket_ip
+
+    parts = [p for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+    if len(parts) < hops:
+        return socket_ip
+    return _valid_ip(parts[-hops]) or socket_ip
+
+
+def get_identifier(request: Request) -> str:
+    return resolve_client_ip(request)
+
+
 limiter = Limiter(key_func=get_identifier)

@@ -1,16 +1,43 @@
+import logging
 import time
 from typing import Dict, Any
 from fastapi import APIRouter, Depends, status, HTTPException, Request
 from sqlmodel import select, func
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.database import get_db
-from app.models import User_ans, Personality
+from app.models import User_ans, Personality, Answer, Question
 from app.schemas import QuizSubmit
 from app.limiter import limiter
+from app.scoring import InvalidSubmission, QuizIndex, build_index, score
 
+logger = logging.getLogger("uvicorn.error")
 
 RANKING_CACHE: Dict[str, Any] = {"data": None, "last_updated": 0}
 CACHE_TTL = 5  # Cache tồn tại trong 5 giây
+
+# Easter Egg: chỉ các mã này được ghi nhận qua /secret-submit. Mã tính cách thường chỉ có
+# thể có được bằng cách làm bài, nên không ai bơm số liệu cho chúng bằng endpoint này.
+SECRET_CODES = frozenset({"LMAO", "NSFW"})
+
+# Bộ câu hỏi hợp lệ, nạp một lần từ DB (đáp án/câu hỏi không đổi khi app đang chạy).
+QUIZ_INDEX: QuizIndex | None = None
+
+
+async def get_quiz_index(db: AsyncSession) -> QuizIndex:
+    global QUIZ_INDEX
+    if QUIZ_INDEX is None:
+        stmt = select(Answer.id, Answer.question_id, Question.dimension_id).join(
+            Question, Answer.question_id == Question.id
+        )
+        rows = (await db.exec(stmt)).all()
+        if not rows:
+            # Chưa seed dữ liệu: không cache, để lần sau thử lại.
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Hệ thống chưa có dữ liệu câu hỏi.",
+            )
+        QUIZ_INDEX = build_index([(r[0], r[1], r[2]) for r in rows])
+    return QUIZ_INDEX
 
 
 router = APIRouter(prefix="/quiz", tags=["Quiz"])
@@ -18,53 +45,28 @@ router = APIRouter(prefix="/quiz", tags=["Quiz"])
 @router.post("/submit", status_code=status.HTTP_201_CREATED)
 @limiter.limit("5/minute")
 async def submit(request: Request, submission: QuizSubmit, db: AsyncSession = Depends(get_db)):
-    # A là nghiêng trái, C là nghiêng phải, B là ở giữa (Dựa vào sheet câu hỏi)
-    dimension_1_A = dimension_1_B = dimension_2_A = dimension_2_B = dimension_3_A = dimension_3_B = 0
-    for str_q_id, user_ans in submission.answers.items():
-        q_id = int(str_q_id)
-        ans_id = int(user_ans)
-        if q_id <= 7:
-            if ans_id % 2 == 1:
-                dimension_1_A += 1
-            elif ans_id % 2 == 0:
-                dimension_1_B += 1
-        elif q_id <= 14:
-            if ans_id % 2 == 1:
-                dimension_2_A += 1
-            elif ans_id % 2 == 0:
-                dimension_2_B += 1
-        else:
-            if ans_id % 2 == 1:
-                dimension_3_A += 1
-            elif ans_id % 2 == 0:
-                dimension_3_B += 1
-    
+    index = await get_quiz_index(db)
+    try:
+        result = score(submission.answers, index)
+    except InvalidSubmission as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
 
-    # F_G la nam giua
-    # Tinh phase 1
-    state_1 = "G" if dimension_1_A > dimension_1_B else "F"
+    # Tìm tính cách TRƯỚC khi ghi kết quả: thiếu dữ liệu thì không ghi bản ghi mồ côi.
+    statement = select(Personality).where(Personality.code == result.code)
+    existing_personality = (await db.exec(statement)).first()
+    if existing_personality is None:
+        logger.error("Thiếu Personality '%s' trong DB (chưa seed?)", result.code)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Máy chủ đang bận hoặc có lỗi xảy ra. Vui lòng thử lại sau!",
+        )
 
-    # Tinh phase 2
-    state_2 = "V" if dimension_2_A > dimension_2_B else "H"
-
-    # Tinh phase 3
-    state_3 = "C" if dimension_3_A > dimension_3_B else "M"
-
-    personality = state_1 + state_2 + state_3
-
-    # Ghi kq vao db
-    result_db = User_ans(p_code=personality)
-    db.add(result_db)
+    db.add(User_ans(p_code=existing_personality.code))
     await db.commit()
-    #db.refresh()
- 
 
-    # Tìm thông tin của personality đó
-    statement = select(Personality).where(Personality.code == personality)
-    exc_result = await db.exec(statement)
-    existing_personality = exc_result.first()
-
-
+    silent, talker = result.percent(1)
+    vibe, handmade = result.percent(2)
+    healing, mutant = result.percent(3)
     return {
         "message": "Nộp bài thành công!",
         "code": existing_personality.code,
@@ -72,12 +74,12 @@ async def submit(request: Request, submission: QuizSubmit, db: AsyncSession = De
         "description": existing_personality.description,
         "image_url": existing_personality.img_url,
         "music_url": existing_personality.music_url,
-        "dimension1_nguoi_im_lang": dimension_1_A / 7 * 100,
-        "dimension1_nguoi_hay_noi": dimension_1_B / 7 * 100,
-        "dimension2_vibecoder": dimension_2_A / 7 * 100,
-        "dimension2_handmade": dimension_2_B / 7 * 100,
-        "dimension3_chua_lanh": dimension_3_A / 7 * 100,
-        "dimension3_mutant": dimension_3_B / 7 * 100
+        "dimension1_nguoi_im_lang": silent,
+        "dimension1_nguoi_hay_noi": talker,
+        "dimension2_vibecoder": vibe,
+        "dimension2_handmade": handmade,
+        "dimension3_chua_lanh": healing,
+        "dimension3_mutant": mutant,
     }
 
 
@@ -129,10 +131,11 @@ async def ranking(db: AsyncSession = Depends(get_db)):
 @router.post("/secret-submit/{code}", status_code=status.HTTP_201_CREATED)
 @limiter.limit("5/minute")
 async def submit_secret(request: Request, code: str, db: AsyncSession = Depends(get_db)):
-    # 1. Kiểm tra xem mã code này có tồn tại trong bảng Personality không (tránh spam code rác)
-    statement = select(Personality).where(Personality.code == code)
-    exec_result = await db.exec(statement)
-    existing_personality = exec_result.first()
+    # 1. Chỉ nhận các mã Easter Egg đã định sẵn, và mã đó phải có trong bảng Personality
+    existing_personality = None
+    if code in SECRET_CODES:
+        statement = select(Personality).where(Personality.code == code)
+        existing_personality = (await db.exec(statement)).first()
 
     if not existing_personality:
         raise HTTPException(
@@ -141,12 +144,10 @@ async def submit_secret(request: Request, code: str, db: AsyncSession = Depends(
         )
 
     # 2. Ghi nhận lượt làm bài với code tương ứng
-    result_db = User_ans(p_code=code)
-    db.add(result_db)
+    db.add(User_ans(p_code=code))
     await db.commit()
 
     # 3. Xóa Cache của Ranking để Bảng xếp hạng cập nhật
-    global RANKING_CACHE
     RANKING_CACHE["data"] = None
 
     return {"message": f"Đã ghi nhận Easter Egg '{code}' thành công!"}
