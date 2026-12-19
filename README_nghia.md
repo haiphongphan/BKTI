@@ -15,7 +15,7 @@ Browser
 ```
 
 - **Docker / self-host:** frontend gọi API relative `/api` (build-time `VITE_API_BASE_URL=/api`), nginx proxy sang backend trong mạng Compose.
-- **Cloud (Vercel + Render):** FE và BE tách domain — `VITE_API_BASE_URL` thường là URL tuyệt đối của backend (xem `frontend/.env.development`).
+- **Cloud (Vercel + Render):** FE và BE tách domain — frontend gọi `/api` (xem `frontend/.env.production`), Vercel chuyển tiếp sang Render theo `frontend/vercel.json`.
 
 ## Biến môi trường
 
@@ -36,7 +36,7 @@ Compose tự ghép `DATABASE_URL` cho backend:
 
 | Biến | Ý nghĩa |
 |------|---------|
-| `VITE_API_BASE_URL` | Base URL API lúc `npm run build`. Docker: `/api`. Dev cloud: URL Render. |
+| `VITE_API_BASE_URL` | Base URL API lúc `npm run build`. Docker và Vercel: `/api`. `npm run dev`: `http://localhost:8000`. |
 
 Truyền vào image qua `docker-compose.yml` → `build.args` và `ARG`/`ENV` trong `frontend/Dockerfile`.
 

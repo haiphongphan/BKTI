@@ -1,14 +1,15 @@
 import csv
 from pathlib import Path
 from sqlmodel import Session, create_engine, SQLModel, text
-from models import Trait, Personality, Dimension, Question, Answer, User_ans
-from config import settings
+from app.models import Trait, Personality, Dimension, Question, Answer, User_ans
+from app.config import settings
 
 # Lấy đường dẫn trong file .env
 DATABASE_URL = settings.DATABASE_URL
 
 # Tạo engine
-engine = create_engine(DATABASE_URL)
+# SQLAlchemy 2.1 mặc định dùng psycopg v3 cho "postgresql://", còn requirements cài psycopg2.
+engine = create_engine(DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1))
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
 BATCH_SIZE = 5000  # Cứ 5000 dòng thì commit 1 lần để tránh tràn RAM
