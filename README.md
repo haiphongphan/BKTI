@@ -78,7 +78,7 @@ docker compose up --build -d
 Lần đầu chạy, nạp dữ liệu câu hỏi:
 
 ```bash
-docker compose exec backend sh -c 'DATABASE_URL="postgresql+psycopg2://${DATABASE_URL#postgresql://}" python app/seed_data.py'
+docker compose exec backend python -m app.seed_data
 ```
 
 Mở <http://localhost:8080>. Nếu port bị chiếm, đổi `FRONTEND_PORT` trong `.env` rồi chạy lại `docker compose up -d`.
@@ -113,10 +113,10 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Sửa `DATABASE_URL` trong `backend/.env` theo tài khoản PostgreSQL của bạn. Sau đó nạp dữ liệu (thay `user`, `password` cho đúng, và đọc cảnh báo xóa dữ liệu ở phần Docker):
+Sửa `DATABASE_URL` trong `backend/.env` theo tài khoản PostgreSQL của bạn. Sau đó nạp dữ liệu (đọc cảnh báo xóa dữ liệu ở phần Docker trước):
 
 ```bash
-DATABASE_URL='postgresql+psycopg2://user:password@localhost:5432/bkti_db' python app/seed_data.py
+python -m app.seed_data
 ```
 
 Chạy server:
@@ -129,16 +129,13 @@ API chạy ở <http://localhost:8000>, tài liệu API ở <http://localhost:80
 
 ### 2. Frontend
 
-Mặc định `npm run dev` gọi tới **backend thật trên Render**, nên bài làm thử sẽ được tính vào bảng xếp hạng thật. Để dùng backend trên máy, tạo file `frontend/.env.development.local`:
-
 ```bash
 cd frontend
-echo 'VITE_API_BASE_URL=http://localhost:8000' > .env.development.local
 npm ci
 npm run dev
 ```
 
-Mở <http://localhost:5173>.
+Mở <http://localhost:5173>. Frontend gọi backend trên máy ở `http://localhost:8000` (cấu hình trong `frontend/.env.development`), nên cần chạy backend trước.
 
 ### Chạy cả hai cùng lúc
 
